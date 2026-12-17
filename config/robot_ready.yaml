@@ -1,0 +1,7 @@
+# go-pose 로 이동 후 저장. 카메라 피치 -3.0° (부호 확인됨)
+robot:
+  ready_pose_deg:
+    joint1: -13.8
+    joint2: -30.0
+    joint3: 20.0
+    joint4: 13.0

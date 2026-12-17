@@ -1,0 +1,8 @@
+# step6 calibrate 2026-12-15 20:12, delta 3.0°, 팬 모델 일치 1.02
+camera:
+  hfov_deg: 67.57
+servo:
+  pan_dir: -1
+  tilt_dir: -1
+  camera_roll_deg: 0.81
+  calib_pitch_deg: -5.4

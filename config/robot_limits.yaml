@@ -1,0 +1,25 @@
+# record-limits 로 측정 (여유 5.0°). 실제 구동은 여전히 robot.enable_motion=true 와 --enable-motion 이 필요하다.
+robot:
+  joint_limits_deg:
+    joint1:
+    - -160.8
+    - 167.6
+    joint2:
+    - -108.6
+    - 119.4
+    joint3:
+    - -112.6
+    - 84.1
+    joint4:
+    - -55.4
+    - 102.5
+  max_velocity_dps:
+    joint1: 60
+    joint2: 30
+    joint3: 30
+    joint4: 60
+  max_accel_dps2:
+    joint1: 240
+    joint2: 120
+    joint3: 120
+    joint4: 240

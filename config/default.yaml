@@ -1,0 +1,268 @@
+# robocam 기본 설정.
+# 실행 시 --config 로 다른 파일을 겹치거나, --set key.sub=value 로 개별 값을 덮어쓴다.
+# 단위는 키 이름 끝이나 주석에 적는다. 각도는 deg, 시간은 s/ms, 위치 tick 은 Dynamixel raw.
+
+# ---------------------------------------------------------------- 입력 소스
+source:
+  kind: camera            # camera | video | synthetic
+  video:
+    path: null            # kind=video 일 때 파일 경로
+    mode: realtime        # realtime: 원래 fps 로 흘려보내고 늦으면 버림 / step: 소비자가 요청할 때마다 다음 프레임(평가용, 결정적)
+    loop: false
+  synthetic:
+    width: 1280
+    height: 720
+    fps: 30
+    n_people: 5
+    seed: 0
+
+camera:
+  device: 0               # 인덱스 또는 /dev/videoN
+  backend: auto           # auto | v4l2 | avfoundation | any
+  fourcc: MJPG
+  width: 1920
+  height: 1080
+  fps: 30
+  buffer_size: 2          # 드라이버 버퍼 수. 1 이면 디코드 중 다음 프레임을 못 받아 15fps 로 반토막남 (IPC-HD1080 실측).
+                          # 캡처 스레드가 계속 비우므로 2 여도 오래된 프레임이 쌓이지 않는다
+  warmup_s: 0             # 시작 후 이 시간 동안 프레임을 버림 (자동 WB·노출 안정화)
+  reconnect_after_failures: 30   # 연속 read 실패 횟수 → 연결 끊김으로 판정
+  # 카메라 제어. null 은 "건드리지 않음". 이름은 V4L2 기준이고 macOS 에서는 OpenCV 속성으로 시도한다.
+  # INIT 단계에서 노출을 고정하기 전까지는 auto 로 둘 수 있게 locked/unlocked 두 묶음으로 둔다.
+  controls_startup:
+    power_line_frequency: 2      # 0 끔, 1 50Hz, 2 60Hz (한국 60Hz)
+    white_balance_automatic: 0
+    white_balance_temperature: 4600
+    focus_automatic_continuous: 0
+    focus_absolute: 0            # 0 = 원거리. TV 거리에 맞춰 조정
+    auto_exposure: 3             # 3 = 자동(Aperture Priority). INIT 마지막에 1(수동)로 고정.
+                                 # 주의: 어두우면 자동 노출이 노출 시간을 늘려 fps 가 10 까지 떨어진다 (실측)
+    exposure_time_absolute: null # 수동일 때만 의미. V4L2 단위 100us (333 = 33.3ms = 30fps 상한)
+  hfov_deg: null          # 수평 화각 실측값 (6단계). null 이면 아래 추정값을 쓰고 화면에 '추정' 표시
+  hfov_deg_guess: 70.0    # IPC-HD1080 사양 미확인. 일반 1080p 웹캠 수준으로 가정
+  controls_locked:
+    auto_exposure: 1
+    exposure_time_absolute: null # null 이면 잠그는 순간의 값을 그대로 쓴다 (V4L2: 100us 단위)
+    gain: null
+
+# ---------------------------------------------------------------- 지연 측정
+latency:
+  window: 2000            # 통계용 링버퍼 길이(샘플)
+  report_every_s: 5.0
+  stale_frame_ms: 150     # 이보다 오래된 비전 데이터는 제어에 쓰지 않는다 (5단계부터)
+  dump_dir: runs          # 실행마다 runs/<시각>/ 아래 결과 저장
+
+# ---------------------------------------------------------------- 비전 (2단계)
+vision:
+  device: cuda            # cuda | mps | cpu
+  model: models/yolo26s.pt   # 없으면 Ultralytics 공식 릴리스에서 받는다. yolo11s.pt 등과 비교 가능
+  imgsz: 960              # 작은 인물 검출을 위해 640 보다 크게
+  half: true              # cuda 에서 FP16
+  person_conf: 0.25       # 추적기 2단계 매칭(track_low_thresh)을 위해 낮게 받고 추적기가 거른다
+  tv_conf: 0.4
+  person_class_id: 0
+  tv_class_id: 62
+  min_person_height_px: 40   # 이보다 작은 검출은 버림 (TV 테두리 오검출 등)
+
+  tv:
+    filter: auto          # auto: TV 를 찾았을 때만 TV 밖 사람 제외 / on: 항상 (TV 모르면 아무도 통과 못 함) / off
+    full_frame: auto      # true: 프레임 전체가 TV 화면 (영상 파일 입력) / false / auto: source.kind=video 면 true
+    min_area_ratio: 0.10  # 프레임 면적 대비 이보다 작은 tv 검출은 버림 (화면 속 영상에 나오는 모니터 오검출 방지)
+    min_inside_ratio: 0.6 # 사람 박스 면적 중 TV 안에 들어간 비율이 이 이상이어야 후보
+    margin_px: 10
+    ema_alpha: 0.3        # TV 박스 평활화
+    hold_s: 3.0           # TV 검출이 끊겨도 마지막 위치를 유지하는 시간 (화면이 꽉 차면 YOLO 가 tv 를 놓친다)
+
+  scene_cut:
+    enabled: true
+    hist_thresh: 0.45     # HSV 히스토그램 Bhattacharyya 거리
+    pixel_thresh: 30.0    # 축소 흑백 영상 평균 절대 차이 (0..255)
+    min_gap_s: 0.5        # 연속 감지 억제
+    reset_tracker: true   # 장면 전환 시 추적기 초기화 (외형 갤러리는 3단계에서 유지)
+
+  tracker:
+    kind: botsort
+    gmc_method: sparseOptFlow   # sparseOptFlow | orb | sift | ecc | none (비교 실험용)
+    gmc_region: tv        # full: 프레임 전체(방 배경 포함) / tv: TV 영역만으로 전역 움직임 추정
+    track_high_thresh: 0.4
+    track_low_thresh: 0.15
+    new_track_thresh: 0.5
+    track_buffer: 60      # 프레임. 가림 대비 길게
+    match_thresh: 0.8
+    fuse_score: true
+    proximity_thresh: 0.5
+    appearance_thresh: 0.8
+    with_reid: false      # 외형 식별은 3단계 identity 모듈이 따로 한다
+
+# ---------------------------------------------------------------- 대상 식별 (3단계)
+# 유사도는 특징별 내적을 weight 로 가중합한 값(fused). 점수(score) = 대상 갤러리 유사도 - 오답 갤러리 최대 유사도.
+# 기본 임계값은 2026-12-15 실영상(5인 안무 연습) 측정 분포를 근거로 정했다. 같은 사람 fused ≈ 0.66, 다른 사람 ≈ 0.45.
+identity:
+  features:
+    reid:
+      enabled: true
+      model: models/yolo26s-reid.onnx   # Ultralytics 공식 ReID. n/m/l/x 로 교체 가능
+      device: cuda
+      fp16: true
+      weight: 0.5
+    hsv:
+      enabled: true
+      h_bins: 16
+      s_bins: 8
+      v_min: 30
+      weight: 0.5
+  gallery:
+    aggregate: topk       # max | topk (상위 k 개 평균)
+    topk: 3
+    target_max: 60        # 대상 갤러리 최대 샘플 수 (최초 샘플은 항상 유지)
+    negative_max_people: 30
+    negative_max_per_person: 8
+    dedup_sim: 0.93       # 기존 샘플과 fused 유사도가 이 이상이면 중복으로 보고 추가하지 않음
+    min_quality: 0.5      # 크기·프레임 잘림·겹침·검출 점수로 계산한 샘플 품질 (0..1)
+    lookalike_sim: 0.80   # 대상과 이만큼 닮은 사람(거울상, 같은 의상)은 오답 갤러리에 넣지 않고 위치로만 구분
+  select:
+    overlap_iou: 0.10     # 선택 시 다른 사람과 IoU 가 이 이상이면 등록 보류 (분리되면 자동 등록)
+    pending_timeout_s: 3.0
+    initial_samples: 3    # 선택 직후 고정(pinned) 샘플로 모을 수
+    initial_window_s: 1.0
+  track:                  # 정상 추적: 같은 track_id 를 따라가며 외형으로 ID 뒤바뀜만 감시
+    verify_every_n: 3
+    keep_abs_min: 0.45    # 대상 유사도가 이 미만이거나
+    keep_score_min: -0.08 # 점수가 이 미만인 상태가
+    swap_frames: 4        # 검증 연속 N 회면 track 신뢰 철회 → 재확정
+  overlap:
+    iou: 0.15             # 대상 박스와 다른 박스 IoU 가 이 이상이면 OCCLUDED
+  reacquire:              # 재확정: 위치 게이트 안 후보 중 외형 점수 + 투표
+    abs_min: 0.55
+    score_min: 0.06
+    margin_min: 0.05      # 1등과 2등 점수 차
+    vote_window: 10       # 최근 K 프레임
+    vote_min: 6           # 같은 후보가 이만큼 1등이어야 확정
+    gate_radius_h: 1.0    # 게이트 반경 = 마지막 대상 박스 높이 × (이 값 + 증가량 × 경과초)
+    gate_growth_h_per_s: 1.5
+    full_search_after_s: 3.0   # 이후엔 화면 전체 후보
+  gallery_update:         # 갤러리 갱신 (보수적)
+    interval_s: 0.5
+    target_score_min: 0.12
+    isolation_h: 0.3      # 대상 박스를 높이의 이 비율만큼 넓혀도 다른 사람과 안 닿아야 함
+    negative_interval_s: 2.0
+    negative_score_max: -0.05  # 대상 점수가 이 이하로 확실히 다른 사람만 오답에 추가
+  lost_after_s: 1.0       # 확정 실패가 이만큼 지속되면 LOST
+  upper_body_ratio: 0.30  # 목표점 y = y1 + 박스 높이 × 이 값 (상체 중심)
+  kalman:
+    accel_noise: 2000.0   # px/s^2, 클수록 빠른 움직임 허용
+    meas_noise_px: 8.0
+
+# ---------------------------------------------------------------- 얼굴(머리) 추적 (5단계)
+face:
+  kp_conf: 0.5            # 이 신뢰도 이상인 키포인트만 사용
+  shoulder_up: 0.55       # 머리 점이 없을 때 어깨 중점에서 (어깨폭 × 이 값) 만큼 위를 머리로
+  suggest_min_frames: 15  # 추천·자동 선택 후보는 이만큼 연속으로 보인 사람만 (실측: 1프레임 오검출을 자동 선택함)
+  suggest_min_score: 0.5
+  framing:                # 디지털 크롭 출력
+    out_width: 1280
+    out_height: 720
+    head_scale: 4.0       # 크롭 높이 = 머리 폭 × 이 값 (4 ≈ 가슴 위 바스트샷)
+    head_y: 0.35          # 머리를 크롭 위에서부터 이 비율 위치에
+    ema_alpha: 0.25       # 프레임당 따라가는 비율 (작을수록 부드럽고 느림)
+    release_alpha: 0.02   # 대상이 없을 때 전체 화면으로 돌아가는 속도
+    min_crop_height_ratio: 0.25   # 원본 높이의 이 비율보다 더 확대하지 않음 (화질 한계)
+
+# ---------------------------------------------------------------- 시각 서보 보정 (6단계, 7단계에서 사용)
+servo:
+  pan_dir: null           # 화면 오른쪽을 보려면 joint1 을 이 부호(+1/-1) 방향으로. step6 calibrate 가 채움
+  tilt_dir: null          # 화면 위쪽을 보려면 joint4 를 이 부호 방향으로
+  camera_roll_deg: null   # 카메라 장착 롤
+  calib_pitch_deg: null   # 보정 때 카메라 피치 (참고)
+  # ---- 7단계 추적 제어
+  aim_x: 0.5              # 머리를 둘 화면 위치 (비율)
+  aim_y: 0.45
+  camera_delay_s: 0.02    # 프레임 도착 시각보다 실제 노출이 이만큼 앞선다고 봄 (8단계 실측: 광류·관절 비교 최적 0~40ms)
+  lead_s: 0.10            # 예측 앞당김 (모터가 목표를 따라가는 지연)
+  alpha: 0.5              # 알파-베타 필터
+  beta: 0.1
+  max_target_rate_dps: 60 # 예측에 쓰는 각속도 상한
+  reset_jump_deg: 15      # 이보다 크게 튀면 필터 초기화
+  deadband_out_deg: 2.5   # 서 있을 때 이만큼 벗어나야 움직이기 시작
+  deadband_in_deg: 1.0    # 움직이다가 이만큼 안으로 들어오면 정지 (손목 중력 처짐 0.35° 보다 크게)
+  pan_range_deg: 150      # 작업 자세 기준 팬 허용 범위 ± (관절 한계 안에서 다시 잘림. 카메라 케이블 꼬임 주의)
+  tilt_range_deg: 40      # 카메라 피치 허용 범위 ± (작업 자세 기준). 실측: 가까이 선 사람은 25° 넘게 올려봐야 함
+  pitch_joints_verified: false   # joint2·3 가 joint4 와 같은 피치 방향인지 실측 확인됨 (6단계 verify-pitch 가 기록)
+  height:                 # 높이 보조: 얼굴 높이에 따라 joint2·3 로 손목을 올리고 내림 (joint4 가 카메라 각도 유지)
+    enabled: true         # pitch_joints_verified 가 true 일 때만 실제로 동작
+    gain: 0.004           # 피치 편차 1° 당 손목 상하 속도 (m/s)
+    max_speed_mps: 0.03   # 손목 상하 최대 속도
+    deadband_out_deg: 6   # 카메라가 작업 자세보다 이만큼 들리거나 숙여지면 높이를 옮기기 시작
+    deadband_in_deg: 2    # 이만큼 안으로 들어오면 멈춤
+    up_m: 0.12            # 작업 자세 손목 높이 기준 최대 상승 (도달 범위·관절 한계로 더 줄 수 있음)
+    down_m: 0.12          # 최대 하강
+    max_joint_dps: 12     # 높이 이동 중 joint2·3 속도 상한 (특이점 근처 급회전 방지)
+    min_range_m: 0.03     # 작업 자세에서 옮길 수 있는 높이 범위가 이보다 좁으면 높이 보조를 끔
+  max_pan_dps: 40         # 추적 중 관절 속도 상한 (robot.max_velocity_dps 보다 작으면 이 값)
+  max_tilt_dps: 30
+  stale_s: 0.15           # 이보다 오래된 사진의 측정은 제어에 쓰지 않음
+  lost_return_s: 8.0      # 대상을 이만큼 놓치면 작업 자세로 천천히 복귀
+  camera_stall_s: 0.5     # 새 프레임이 이만큼 없으면 SAFE_STOP
+  ego_motion: fallback    # 관절로 계산한 카메라 움직임: fallback = 광류 GMC 실패 때만 / replace = 항상 / off
+                          # 8단계 실측: 광류가 화면 전체 이동을 관절 모델보다 13% 크게(=정확히) 잼 (화면 가장자리 효과)
+
+# ---------------------------------------------------------------- 로봇 (4단계)
+robot:
+  enable_motion: false    # 기본 dry-run. 실제 구동은 --enable-motion 과 이 값이 모두 true 일 때만
+  port: /dev/ttyUSB0
+  baudrate: 1000000
+  protocol: 2.0
+  model: XM430-W350
+  ids:                    # OpenManipulator-X
+    joint1: 11            # 베이스 회전 = 팬
+    joint2: 12            # 어깨
+    joint3: 13            # 팔꿈치
+    joint4: 14            # 손목 피치 = 틸트
+    gripper: 15           # 카메라 장착 예정. 추적 제어에서 제외, 고정 위치 유지
+  control_joints: [joint1, joint2, joint3, joint4]   # 명령을 보내는 관절. gripper 는 제외
+  # 관절 각도 기준: 0 rad = 2048 tick (XM430 중앙), 1 tick = 360/4096 deg.
+  # 아래 값 중 하나라도 null 이면 실제 구동을 거부한다. scripts/step4_robot.py record-limits 로 측정해
+  # config/robot_limits.yaml 에 저장하고 --config 로 겹쳐 쓴다.
+  joint_limits_deg:
+    joint1: null          # [min, max]
+    joint2: null
+    joint3: null
+    joint4: null
+  max_velocity_dps:       # 관절별 최대 속도 deg/s
+    joint1: null
+    joint2: null
+    joint3: null
+    joint4: null
+  max_accel_dps2:         # 관절별 최대 가속도 deg/s^2
+    joint1: null
+    joint2: null
+    joint3: null
+    joint4: null
+  workspace:              # 카메라(손목 끝) 위치 제한. 기구학 부호 검증(5단계 보정) 전에는 null 로 둔다
+    min_z_m: null         # 베이스 바닥면 기준 최소 높이
+    max_reach_m: null     # 베이스 회전축에서 최대 수평 거리
+  expected_operating_modes: [3, 4]   # 3 위치 모드(펌웨어 한계 적용), 4 확장 위치 모드(펌웨어 한계 무시, 실측 상태)
+  loop_hz: 100            # 모터 명령 루프
+  read_every_n: 10        # Sync Read 주기 = loop_hz / n (10Hz). 매 루프 응답을 기다리지 않는다
+  command_timeout_s: 0.3  # 새 목표가 이만큼 안 오면 현재 명령 위치에서 정지
+  comm_fail_limit: 5      # 연속 통신 실패 → SAFE_STOP
+  safe_stop:
+    torque: hold          # hold: 토크 유지하고 현재 위치 정지 (어깨·팔꿈치가 중력에 처지므로 기본) / release: 토크 끔
+                          # (off 라고 쓰면 YAML 이 불리언 false 로 읽으므로 release 를 쓴다)
+  profile:                # 펌웨어 프로파일(안전 상한용). raw 단위: 속도 0.229 rpm, 가속도 214.577 rev/min^2. 0 = 무제한
+    velocity: 50          # 약 69 deg/s
+    acceleration: 10
+  gripper:
+    hold_tick: null       # 카메라 장착 후 그리퍼를 고정할 위치. null 이면 그리퍼에 아무것도 쓰지 않음
+  dry_run:
+    log_every_n: 50       # dry-run 명령 출력 간격 (루프 횟수)
+  ready_pose_deg: null    # 작업 자세 {joint1..4}. step6_calibrate.py save-ready 로 config/robot_ready.yaml 에 저장
+  recover_speed_scale: 0.3   # 한계 밖 복귀(go-ready --allow-outside-start) 때 속도·가속도 배율
+  camera_mount:
+    offset_from_joint4_m: null   # 렌즈 광학 중심과 손목 회전축 사이 거리. 장착 후 측정
+
+# ---------------------------------------------------------------- 기록
+recording:
+  enabled: false
+  dir: runs
+  codec: mp4v

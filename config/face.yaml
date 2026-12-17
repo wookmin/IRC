@@ -1,0 +1,25 @@
+# 실사람 얼굴 추적 프로필 (5단계~). default.yaml 위에 겹친다.
+# step5_face_view.py 는 이 파일을 자동으로 먼저 읽는다.
+source:
+  kind: camera
+camera:
+  warmup_s: 1.5              # 시작 직후 초록색으로 틀어진 프레임을 버림 (실측: 약 1초)
+  controls_startup:          # 사람과의 거리가 수시로 바뀌므로 초점·화이트밸런스는 자동
+    white_balance_automatic: 1
+    white_balance_temperature: null
+    focus_automatic_continuous: 1
+    focus_absolute: null
+    # 노출: 자동(3)이면 실내에서 노출 시간을 늘려 20fps 로 떨어진다 (실측 18~23Hz).
+    # 30fps 고정이 필요하면 1(수동) + exposure_time_absolute ≤ 330 (100us 단위) + gain 으로 밝기 보충.
+    # 실행 중 [ ] 키(노출), - = 키(게인)로 조절 가능
+    auto_exposure: 1           # 실측: 수동 320 + 게인 64 → 29.7Hz, 자동 → 24Hz
+    exposure_time_absolute: 320
+    gain: 64
+vision:
+  model: models/yolo26s-pose.pt   # 사람 박스 + 17 키포인트 (머리 위치용)
+  tv:
+    full_frame: true         # TV 없음: 화면 전체가 대상 영역
+  scene_cut:
+    enabled: false           # 라이브 카메라에는 장면 전환이 없다
+  tracker:
+    gmc_region: full         # 카메라가 움직이면 배경 전체로 보정 (7단계)

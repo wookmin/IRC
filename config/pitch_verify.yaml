@@ -1,0 +1,3 @@
+# verify-pitch 2026-12-15 20:03: joint4 대비 비율 joint2 1.05, joint3 1.02
+servo:
+  pitch_joints_verified: true
